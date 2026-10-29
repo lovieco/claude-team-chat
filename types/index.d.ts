@@ -20,6 +20,7 @@ declare module 'claude-code' {
       me: string
       menuOpen: boolean
       notice: string
+      hosting: string
     }
   }
 }

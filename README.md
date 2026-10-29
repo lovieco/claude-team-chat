@@ -19,7 +19,7 @@ Messages pop up while you work, and Claude can read and reply for you.<br>
 ![Join with one code](https://img.shields.io/badge/join-with_one_code-6E56CF?style=flat-square)
 ![No login required](https://img.shields.io/badge/login-not_required-2E8B57?style=flat-square)
 ![Free to host](https://img.shields.io/badge/hosting-free_on_Cloudflare-F38020?style=flat-square)
-![Tests](https://img.shields.io/badge/tests-20_passing-2E8B57?style=flat-square)
+![Tests](https://img.shields.io/badge/tests-21_passing-2E8B57?style=flat-square)
 
 **[Install](#one-line-setup)** · **[First chat](#your-first-chat-in-30-seconds)** · **[How it works](#how-it-works)** · **[Commands](#commands)** · **[Cloudflare](#cloudflare)** · **[Hosting](#hosting)** · **[FAQ](#faq)**
 
@@ -192,6 +192,7 @@ Type `/chat` and the hint after it shows only what works right now.
 | `/chat name Emily` | Change your name in the chat |
 | `/chat relay` | Show the relay in use; `/chat relay <link>` or `/chat relay reset` changes it |
 | `/chat leave` | Leave the room |
+| `/chat reconnect` | When the link of the chat you host dropped: a new link, same chat |
 | `/chat stop` | Stop the relay and public link your computer is hosting |
 
 ---
@@ -307,7 +308,10 @@ Popups come from the plugin. If your friend's Claude only reads the room when as
 
 <br>
 
-The relay's link stopped answering, usually because the hosting computer slept. If you host, press **Start a new session** for a fresh link. If a friend hosts, ask for the new link and paste it into the box in the chat bar's menu (or `/chat relay <link>`).
+Cloudflare ended the free public link, usually because the host's computer slept.
+
+- **If you host the chat:** open the chat bar and press **Reconnect** (or `/chat reconnect`). The chat and its messages stay; Cloudflare gives it a new code, and the new invite lands on your clipboard to send again.
+- **If you joined someone's chat:** ask the host for the new code and paste it (or the whole invite) into the field in the chat bar.
 
 </details>
 
@@ -344,7 +348,7 @@ No. Quick Tunnels work without an account or a domain. You'd only need one for a
 
 ```bash
 claude plugin validate .   # flags the claude- name prefix as reserved; installs still work
-claude plugin test .       # 20 tests: rooms, codes, names, relays, hosting, invites, the bar and pane
+claude plugin test .       # 21 tests: rooms, codes, names, relays, hosting, invites, the bar and pane
 node server/relay.mjs      # run a relay by hand
 ```
 

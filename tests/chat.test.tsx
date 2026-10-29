@@ -8,6 +8,8 @@ const OPTIONS = { server: 'http://relay.test', name: 'ana', room: '', token: 'se
 const CODE = 'quiet-river-tall-moon'
 const ACTION = (id: string) => ({ href: `https://claude-team-chat.invalid/${id}` })
 const LINK = `https://${CODE}.trycloudflare.com`
+const CODE2 = 'bright-forest-quick-lake'
+const LINK2 = `https://${CODE2}.trycloudflare.com`
 
 // A relay in memory, answering $.http.fetch beneath the plugin the way server/relay.mjs
 // does: every relay has its "main" room, and rooms made by hand have 4-character codes.
@@ -15,6 +17,7 @@ function fakeRelay(on: On, latest = { version: '0.2.0' }) {
   const rooms = new Map<string, Message[]>([['main', []]])
   const posts: { url: string; body: Record<string, unknown> }[] = []
   const hosts: string[] = []
+  const gone = new Set<string>()
   let seq = 0
   const answer = (status: number, body: unknown) => ({
     value: { status, ok: status < 300, headers: {}, text: JSON.stringify(body) },
@@ -24,7 +27,7 @@ function fakeRelay(on: On, latest = { version: '0.2.0' }) {
     const parts = url.pathname.split('/').filter(Boolean)
     const method = e.init?.method ?? 'GET'
     hosts.push(url.origin)
-    if (url.hostname.startsWith('gone')) return { deny: `ENOTFOUND: getaddrinfo ENOTFOUND ${url.hostname}` }
+    if (url.hostname.startsWith('gone') || gone.has(url.origin)) return { deny: `ENOTFOUND: getaddrinfo ENOTFOUND ${url.hostname}` }
     if (url.hostname === 'raw.githubusercontent.com') return answer(200, { name: 'claude-team-chat', version: latest.version })
     if (parts[0] === 'health') return answer(200, { ok: true, epoch: 'e1', main: true })
     const list = rooms.get(parts[1] ?? '')
@@ -45,7 +48,8 @@ function fakeRelay(on: On, latest = { version: '0.2.0' }) {
   const make = (code: string) => rooms.set(code, [])
   const say = (code: string, from: string, text: string) => rooms.get(code)!.push({ id: ++seq, from, text, at: 0 })
   const drop = (code: string) => rooms.delete(code)
-  return { posts, hosts, make, say, drop }
+  const down = (link: string) => gone.add(new URL(link).origin)
+  return { posts, hosts, make, say, drop, down }
 }
 
 // The engine's own answers to what the plugin asks.
@@ -319,18 +323,50 @@ describe('claude-team-chat', () => {
     await desktop.unmount()
   })
 
-  test('when the relay link stops answering, the menu takes a new one', { options: { ...OPTIONS, server: 'https://gone.test', room: 'main' } }, async ($, on) => {
-    fakeRelay(on)
-    const seen = engine(on)
+  test('when the link of the chat you host drops, Reconnect brings it back with a new code', { options: OPTIONS }, async ($, on) => {
+    const relay = fakeRelay(on)
+    engine(on)
+    const links = [LINK, LINK2]
+    on('process.run', () => ({
+      value: { exitCode: 0, stdout: `${links.shift() ?? LINK2}\n`, stderr: '', isStdoutTruncated: false, isStderrTruncated: false },
+    }))
     await $.session.start(START)
+    await $.command.run(chat('new'))
+    relay.down(LINK)
     await $.command.run(chat('who'))
-    expect(await bar($)).toBe("chat https://gone.test: can't reach the relay")
+    expect(await noticeOf($)).toBe(
+      "Your chat's public link dropped (Cloudflare ends free links when the computer sleeps). Open the chat bar and press Reconnect.",
+    )
 
     const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
     await ui.press({ key: 'chat-bar' })
-    await ui.input({ key: 'chat-relay', text: LINK })
-    expect(await noticeOf($)).toBe(`Using the relay at ${LINK}.`)
-    expect((await ui.find({ key: 'chat-bar' }))?.text).toBe(`chat ${CODE} · 2 online ▴`)
+    expect(await ui.find({ key: 'chat-rejoin' })).toBeUndefined()
+    await ui.press({ key: 'chat-reconnect' })
+    expect(await noticeOf($)).toBe(
+      `Back online. Cloudflare gave your chat a new code: ${CODE2}. Send the new invite to the others (it is on your clipboard).`,
+    )
+    expect((await ui.find({ key: 'chat-bar' }))?.text).toBe(`chat ${CODE2} · 2 online ▴`)
+    await ui.unmount()
+  })
+
+  test("a guest whose host went quiet is told so, and pastes the host's new code", { options: OPTIONS }, async ($, on) => {
+    const relay = fakeRelay(on)
+    engine(on)
+    await $.session.start(START)
+    await $.command.run(chat(`join ${CODE}`))
+    relay.down(LINK)
+    await $.command.run(chat('who'))
+    expect(await noticeOf($)).toBe(
+      `${CODE} isn't answering: the host's computer may be asleep. Ask them for the new code and paste it in the chat bar.`,
+    )
+    expect((await $.command.run(chat('reconnect'))).text).toContain("Only the chat's host can reconnect it.")
+
+    const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+    await ui.press({ key: 'chat-bar' })
+    expect(await ui.find({ key: 'chat-reconnect' })).toBeUndefined()
+    await ui.input({ key: 'chat-rejoin', text: `/chat join ${CODE2}\nClaude Code chat invite from bo` })
+    expect(await noticeOf($)).toBe(`Joined room ${CODE2} as ana.`)
+    expect((await ui.find({ key: 'chat-bar' }))?.text).toBe(`chat ${CODE2} · 2 online ▴`)
     await ui.unmount()
   })
 

@@ -30,6 +30,7 @@ const sent = atom({ plugin: 'claude-team-chat', key: 'sent' } as const, 0)
 const nickname = atom({ plugin: 'claude-team-chat', key: 'me' } as const, '')
 const menuOpen = atom({ plugin: 'claude-team-chat', key: 'menuOpen' } as const, false)
 const notice = atom({ plugin: 'claude-team-chat', key: 'notice' } as const, '')
+const hosting = atom({ plugin: 'claude-team-chat', key: 'hosting' } as const, '') // the link this computer hosts
 
 const HELP = [
   '/chat                 open the chat pane',
@@ -42,6 +43,7 @@ const HELP = [
   '/chat who             list who is online',
   '/chat read            show the last messages here',
   '/chat leave           leave the room',
+  '/chat reconnect       when the link of the chat you host dropped: a new link, same chat',
   '/chat stop            stop the relay and public link this computer is hosting',
   '/chat name <name>     change your name in the chat (/chat name alone shows it)',
 ].join('\n')
@@ -110,6 +112,8 @@ export const register: Register = (on, options) => {
     }
 
     $.ui.status(undefined) // the clickable bar above the prompt shows the room now
+    const hosted = await $.store.get('hosting')
+    if (typeof hosted === 'string' && isRelayLink(hosted)) await update($, hosting, () => hosted)
 
     await $.command.register({
       name: 'chat',
@@ -188,6 +192,9 @@ export const register: Register = (on, options) => {
         case 'new': {
           const where = await startSession($)
           return { text: `Your chat is up. Its code: ${codeOf(where)}\n\nSend this to a friend:\n\n${inviteText(where)}` }
+        }
+        case 'reconnect': {
+          return { text: await reconnect($) }
         }
         case 'stop': {
           await hostHere($, 'stop')
@@ -405,8 +412,12 @@ async function menuItems($: $, e: RenderInput<'AbovePrompt'>) {
   // The actions, one per room state. In the terminal they are plain text buttons; a
   // graphical app pads every button, so there they are one line of text whose words
   // are links the plugin answers, a single space either side of each dot.
+  const isHost = await isHostOfThis($)
   const acts: { id: string; label: string; run: (surface: RenderSurface) => Promise<unknown> }[] = where
     ? [
+        ...(trouble && isHost
+          ? [{ id: 'reconnect', label: 'Reconnect', run: async (surface: RenderSurface) => say($, await reconnect($, surface)) }]
+          : []),
         { id: 'open', label: 'Open chat', run: () => openPane($) },
         { id: 'invite', label: 'Copy invite', run: surface => copyInvite($, where, surface) },
         { id: 'who', label: "Who's here", run: () => whoFromMenu($) },
@@ -479,18 +490,13 @@ async function menuItems($: $, e: RenderInput<'AbovePrompt'>) {
           </Box>
         )}
       </Box>
-      {trouble && (
-        <Box flexDirection="row" flexWrap="wrap" alignItems="center" columnGap="sm">
-          <Text dimColor>Relay link not answering?</Text>
-          <Box flexDirection="column" width={56}>
-            <Input
-              key="chat-relay"
-              placeholder="Paste the new https://….trycloudflare.com link"
-              submitLabel="use"
-              onSubmit={value => void fromMenu($, () => relayFromMenu($, value))}
-            />
-          </Box>
-        </Box>
+      {trouble && !isHost && (
+        <Input
+          key="chat-rejoin"
+          placeholder="Paste the host's new code or invite"
+          submitLabel="join"
+          onSubmit={value => void fromMenu($, () => joinFromMenu($, value))}
+        />
       )}
     </Box>
   )
@@ -729,7 +735,17 @@ async function pollGuarded($: $) {
       await say($, `Room ${codeOf(where)} no longer exists. /chat new makes another.`)
     } else {
       const reason = reasonOf(error) || 'unreachable'
-      if (!(await read($, problem))) await say($, clip(reason, 200))
+      if (!(await read($, problem))) {
+        const isNetwork = !(error instanceof RelayError)
+        await say(
+          $,
+          isNetwork && (await isHostOfThis($))
+            ? "Your chat's public link dropped (Cloudflare ends free links when the computer sleeps). Open the chat bar and press Reconnect."
+            : isNetwork && where === MAIN
+              ? `${codeOf(where)} isn't answering: the host's computer may be asleep. Ask them for the new code and paste it in the chat bar.`
+              : clip(reason, 200),
+        )
+      }
       await update($, problem, () => reason)
       await update($, online, () => [])
       retryAt = Date.now() + RETRY_MS
@@ -776,11 +792,52 @@ async function startSession($: $) {
   try {
     await say($, 'Starting your chat on this computer…')
     const link = await hostHere($, 'start')
+    await setHosting($, link)
     await enter($, link, MAIN)
     return MAIN
   } finally {
     isHosting = false
   }
+}
+
+async function setHosting($: $, link: string) {
+  await update($, hosting, () => link)
+  await $.store.set('hosting', link)
+}
+
+// This computer hosts the chat when the chat's link is the one host.sh last opened here
+// (its record in ~/.claude-team-chat), or the one this plugin started hosting.
+async function isHostOfThis($: $) {
+  let link = await read($, hosting)
+  if (!link) {
+    try {
+      link = (await $.fs.read(`${await $.env.get('HOME')}/.claude-team-chat/link`)).trim()
+    } catch {
+      link = ''
+    }
+  }
+  return link !== '' && link === config.server
+}
+
+// The host's way back when Cloudflare dropped the free link: host.sh opens a new one
+// to the same relay, so the chat and its messages stay; only the code changes.
+async function reconnect($: $, surface?: RenderSurface) {
+  if (!(await isHostOfThis($))) {
+    throw new Error("Only the chat's host can reconnect it. Ask them for the new code and paste it in the chat bar.")
+  }
+  const was = codeOf(MAIN)
+  const link = await hostHere($, 'start')
+  await setHosting($, link)
+  if (link === config.server) {
+    retryAt = 0
+    await poll($)
+    return `Back online: ${was}.`
+  }
+  await useRelay($, link)
+  await poll($)
+  const code = codeOf(MAIN)
+  if (surface) await copyInvite($, MAIN, surface)
+  return `Back online. Cloudflare gave your chat a new code: ${code}. Send the new invite to the others${surface ? ' (it is on your clipboard)' : ': /chat invite'}.`
 }
 
 // server/host.sh: starts (or reuses) this computer's relay and its public link and
@@ -834,11 +891,6 @@ function isNewer(latest: string, mine: string) {
     if ((a[i] ?? 0) !== (b[i] ?? 0)) return (a[i] ?? 0) > (b[i] ?? 0)
   }
   return false
-}
-
-async function relayFromMenu($: $, value: string) {
-  await changeRelay($, relayLink(value))
-  await say($, `Using the relay at ${config.server}.`)
 }
 
 async function joinFromMenu($: $, value: string) {
